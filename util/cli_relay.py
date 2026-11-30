@@ -1,36 +1,46 @@
 #!/usr/bin/env python3
-"""relay.py —— 通过 socket 原样转发 stdio；服务端/客户端二合一。
-  python relay.py                    # 启动服务端（Ctrl+C 退出）
-  python relay.py <命令> [参数...]    # 客户端：让服务端执行命令并原样回显
+"""relay.py —— socket 转发命令执行和 stdio；服务端/客户端二合一。
+  python relay.py                    # 服务端（Ctrl+C 退出）
+  python relay.py <命令> [参数...]    # 客户端
 """
 import json, os, shutil, socket, subprocess, sys, threading, time
+from datetime import datetime
 
 HOST, PORT = "127.0.0.1", 9000
 
-# 白名单：只允许这些命令。只放有独立 exe 的；
-# dir/date/cd/echo 是 cmd 内建，subprocess 直接调用会失败，别放。
+# 额外追加到服务端 PATH 的目录（内嵌，仅服务端生效）
+EXTRA_PATH = [
+    r"D:\app\Everything",
+]
+
 ALLOWED = {"es"}
 
+def log(msg, addr=None):
+    t = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    prefix = f"[{t}]" + (f"[{addr}]" if addr else "")
+    print(f"{prefix} {msg}", flush=True)
+
 def check(argv):
-    """校验 argv；返回 (可执行文件绝对路径列表, None) 或 (None, 错误信息)。"""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         return None, "argv must be non-empty list[str]"
     tool = argv[0]
     if tool not in ALLOWED:
-        return None, f"tool not allowed: {tool!r}  (allowed: {', '.join(sorted(ALLOWED))})"
+        return None, f"tool not allowed: {tool!r}"
     exe = shutil.which(tool)
     if exe is None:
         return None, f"tool not found in PATH: {tool!r}"
     return [exe, *argv[1:]], None
 
 def serve():
+    if EXTRA_PATH:
+        os.environ["PATH"] = os.pathsep.join(EXTRA_PATH) + os.pathsep + os.environ.get("PATH", "")
     s = socket.socket()
     if os.name != "nt":
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind((HOST, PORT))
     s.listen(5)
-    s.settimeout(0.5)                  # 让 accept 定期返回，Ctrl+C 才有效
-    print(f"listening {HOST}:{PORT}  (Ctrl+C 退出)", flush=True)
+    s.settimeout(0.5)
+    log(f"listening {HOST}:{PORT}")
     try:
         while True:
             try:
@@ -39,56 +49,99 @@ def serve():
                 continue
             try:
                 with conn:
-                    conn.settimeout(10)
-                    run_one(conn)
+                    run_one(conn, addr)
             except KeyboardInterrupt:
                 raise
             except Exception as e:
-                print("error:", e, flush=True)   # 单个连接出错不拖垮服务端
+                log(f"error: {e}", addr=addr[0])
     except KeyboardInterrupt:
         pass
     finally:
         s.close()
 
-def run_one(conn):
-    argv = json.loads(conn.makefile("rb").readline())
-    cmd, err = check(argv)                       # 服务端校验：真正的安全边界
-    if err:
-        conn.sendall(f"error: {err}\n".encode())
-        return
+def run_one(conn, addr):
+    f = conn.makefile("rb")
     try:
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    except Exception as e:
-        conn.sendall(f"error: {e}\n".encode())
-        return
-
-    def pump():                                  # 子进程输出 -> socket，纯字节
+        argv = json.loads(f.readline())
+        log(" ".join(argv), addr=addr[0])
+        cmd, err = check(argv)
+        if err:
+            conn.sendall(f"error: {err}\n".encode())
+            return
         try:
-            for b in iter(lambda: p.stdout.read(4096), b""):
-                conn.sendall(b)
-        except OSError:
-            pass
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except Exception as e:
+            conn.sendall(f"error: {e}\n".encode())
+            return
 
-    threading.Thread(target=pump, daemon=True).start()
-    try:
-        while p.poll() is None:                  # poll 循环，Ctrl+C 能及时响应
-            time.sleep(0.2)
-    except KeyboardInterrupt:
-        p.terminate()
-        raise
+        def feed():
+            try:
+                while True:
+                    b = f.read(4096)
+                    if not b:
+                        break
+                    p.stdin.write(b)
+                    p.stdin.flush()
+            except Exception:
+                pass
+            finally:
+                try: p.stdin.close()
+                except Exception: pass
+
+        def pump():
+            try:
+                for b in iter(lambda: p.stdout.read(4096), b""):
+                    conn.sendall(b)
+            except OSError:
+                pass
+
+        threading.Thread(target=feed, daemon=True).start()
+        tp = threading.Thread(target=pump, daemon=True)
+        tp.start()
+        try:
+            while p.poll() is None:
+                time.sleep(0.2)
+        except KeyboardInterrupt:
+            p.terminate()
+            raise
+        tp.join(timeout=2)
+    finally:
+        # 关键：让 FIN 真正发出，客户端 recv 才能收到 EOF
+        try: conn.shutdown(socket.SHUT_RDWR)
+        except Exception: pass
+        try: f.close()
+        except Exception: pass
 
 def client(argv):
     s = socket.create_connection((HOST, PORT))
-    s.sendall((json.dumps(argv) + "\n").encode())   # 发原始 argv，服务端再校验+解析
+    s.sendall((json.dumps(argv) + "\n").encode())
+    stdin_fd = sys.stdin.fileno()
+    def feed():
+        try:
+            while True:
+                b = os.read(stdin_fd, 4096)   # 绕开 BufferedReader 的锁
+                if not b:
+                    break
+                s.sendall(b)
+        except Exception:
+            pass
+        finally:
+            try: s.shutdown(socket.SHUT_WR)
+            except Exception: pass
+    threading.Thread(target=feed, daemon=True).start()
     try:
         while True:
             b = s.recv(4096)
             if not b:
                 break
-            sys.stdout.buffer.write(b)               # 字节原样写到控制台
+            sys.stdout.buffer.write(b)
             sys.stdout.buffer.flush()
     finally:
-        s.close()
+        try: s.close()
+        except Exception: pass
+        sys.stdout.buffer.flush()
+        os._exit(0)                           # 不等 daemon 线程，直接退
 
 if __name__ == "__main__":
     if len(sys.argv) == 1:
