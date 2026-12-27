@@ -9,32 +9,27 @@ def recompile(lyre_compiler: str, songs_and_flags: dict[str, list[list[str]]]):
                 sys.executable,
                 lyre_compiler,
                 *args,
+                "--",
                 song,
             ]
-            subprocess.run(final_args)
             # print(final_args)
-
-def avoid_none[T](v: list[T] | None) -> list[T]:
-    return v if v is not None else []
-
-def generate_args_list(lyre_args: list[str] | None, horn_args: list[str] | Literal[True] | None):
-    args_list = []
-
-    if lyre_args is not None:
-        args_list.append([*lyre_args, "--midi"])
-    
-    if horn_args is not None:
-        args_list.append(["--horn", *(avoid_none(lyre_args) if horn_args is True else horn_args), "--midi"])
-
-    return args_list
+            subprocess.run(final_args)
 
 def main():
+    midi = "--midi"
+
+    lyre = [midi]
+    horn = ["--horn", midi]
+    uku_c = ["--ukulele", "chords", midi]
+    uku_n = ["--ukulele", "notes", midi]
+
     hold = "--hold"
     octaves = "--octaves"
+    melody = "--melody"
+    parts = "--parts"
 
-    recompile(r"D:\\lyre.py", {
-        r"D:\a.txt": generate_args_list([hold], True),
-        r"D:\b.txt": generate_args_list([], [octaves]),
+    recompile(r"D:\lyre.py", {
+        r"D:\a.txt": [[*lyre, hold], [*horn, hold]],
     })
 
     print()
