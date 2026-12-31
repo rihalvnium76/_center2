@@ -1,10 +1,12 @@
 import subprocess
 import sys
-from typing import Literal
 
 def recompile(lyre_compiler: str, songs_and_flags: dict[str, list[list[str]]]):
-    for song, args_list in songs_and_flags.items():
-        for args in args_list:
+    songs = songs_and_flags.items()
+    song_count = len(songs)
+    for song_idx, (song, args_list) in enumerate(songs):
+        arg_count = len(args_list)
+        for arg_idx, args in enumerate(args_list):
             final_args = [
                 sys.executable,
                 lyre_compiler,
@@ -12,8 +14,9 @@ def recompile(lyre_compiler: str, songs_and_flags: dict[str, list[list[str]]]):
                 "--",
                 song,
             ]
-            # print(final_args)
+            print(f"[Song {song_idx + 1}/{song_count}| Arg {arg_idx + 1}/{arg_count}] {song}: {" ".join(args)}")
             subprocess.run(final_args)
+            print()
 
 def main():
     midi = "--midi"
@@ -28,9 +31,16 @@ def main():
     melody = "--melody"
     parts = "--parts"
 
-    recompile(r"D:\lyre.py", {
-        r"D:\a.txt": [[*lyre, hold], [*horn, hold]],
-    })
+    if True:
+      songs_and_flags = {
+          r"D:\a.mid": [[*lyre, hold], [*horn, hold], uku_c],
+      }
+    else:
+      songs_and_flags = {
+          r"D:\a.mid": [[*horn, hold]],
+      }
+      
+    recompile(r"D:\lyre.py", songs_and_flags)
 
     print()
     input(">>> Press Enter to exit ")
