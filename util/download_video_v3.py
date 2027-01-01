@@ -108,9 +108,6 @@ class Downloader:
             task.url
         ]
         
-        if cls.verbose_output:
-            log.debug(f"$ {shlex.join(args)}", extra={"ext_info": "core (dry)"})
-        
         return subprocess.run(args).returncode
         # return 0
 
